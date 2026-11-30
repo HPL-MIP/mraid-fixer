@@ -108,6 +108,66 @@ const ui = Object.fromEntries(['file','drop','sourceName','device','portrait','l
 let orientation='portrait', source=null, busy=false, cancelled=false, ready=false, token='', serial=0, pending=new Map(), captures=[], videoURL=null;
 let libraryPromise, previewHTML='', captureSerial=0;
 
+// Capture composited tab pixels rather than reconstructing animated documents.
+const captureOptions=document.createElement('div');
+captureOptions.innerHTML='<label for="htmlCaptureMode">HTML screenshot source</label><select id="htmlCaptureMode"><option value="screen">Live tab pixels (Chrome / Edge)</option><option value="dom">DOM reconstruction (approximate)</option></select><p class="hint">Share this tab when prompted and keep the preview visible. Live images use the displayed preview resolution.</p><button id="endSharing" class="secondary full" hidden>End tab sharing</button>';
+ui.htmlOptions.append(captureOptions);
+const htmlCaptureMode=$('htmlCaptureMode'),endSharing=$('endSharing');
+document.querySelector('.capture-note').textContent='Live tab capture includes animations, video, canvas and nested frames as displayed. DOM reconstruction is approximate and can miss these effects. Device presets simulate viewport size, not iOS Safari.';
+document.getElementById('previewInfo').textContent='Fit to workspace ? live captures at preview resolution';
+let screenStream=null,screenVideo=null;
+function stopScreenCapture(){
+  const stream=screenStream;screenStream=null;
+  if(screenVideo){screenVideo.pause();screenVideo.srcObject=null;screenVideo=null;}
+  stream?.getTracks().forEach(track=>track.stop());endSharing.hidden=true;
+}
+endSharing.onclick=()=>{stopScreenCapture();status('Tab sharing ended.');};
+htmlCaptureMode.onchange=stopScreenCapture;
+addEventListener('pagehide',stopScreenCapture);
+async function prepareScreenCapture(){
+  if(source?.type!=='html'||htmlCaptureMode.value!=='screen')return;
+  if(screenStream?.getVideoTracks()[0]?.readyState==='live')return;
+  if(!navigator.mediaDevices?.getDisplayMedia||!window.CropTarget)throw new Error('Live capture requires recent Chrome or Edge on HTTPS or localhost. Alternatively select DOM reconstruction (approximate).');
+  let stream;
+  try{
+    // Keep the sharing request before any await to retain the button gesture.
+    stream=await navigator.mediaDevices.getDisplayMedia({video:{displaySurface:'browser',frameRate:30},audio:false,preferCurrentTab:true,selfBrowserSurface:'include',surfaceSwitching:'exclude'});
+    const track=stream.getVideoTracks()[0];
+    if(track.getSettings().displaySurface!=='browser'||typeof track.cropTo!=='function')throw new Error('Share this browser tab, not a window or entire screen.');
+    await track.cropTo(await CropTarget.fromElement(ui.stage));
+    const video=document.createElement('video');video.muted=true;video.playsInline=true;video.srcObject=stream;
+    await video.play();
+    screenStream=stream;screenVideo=video;endSharing.hidden=false;
+    track.addEventListener('ended',()=>{if(screenStream===stream){stopScreenCapture();status('Tab sharing ended. Capture again to reconnect.');}},{once:true});
+  }catch(error){stream?.getTracks().forEach(track=>track.stop());throw new Error('Live capture could not start. Choose this tab in the sharing dialog. '+error.message);}
+}
+function nextScreenFrame(video){
+  return new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>{video.cancelVideoFrameCallback(id);reject(new Error('No fresh tab frame received. Keep this tab and preview visible, then try again.'));},5000);
+    const id=video.requestVideoFrameCallback(()=>{clearTimeout(timer);resolve();});
+  });
+}
+async function screenSnapshot(){
+  const video=screenVideo;
+  if(!video||screenStream?.getVideoTracks()[0]?.readyState!=='live')throw new Error('Tab sharing stopped. Capture again to reconnect.');
+  if(document.visibilityState!=='visible')throw new Error('Keep this tab visible during live captures.');
+  await nextScreenFrame(video);await nextScreenFrame(video);
+  const bounds=ui.stage.getBoundingClientRect();
+  const canvas=document.createElement('canvas');canvas.width=video.videoWidth;canvas.height=video.videoHeight;
+  if(!canvas.width||!canvas.height)throw new Error('The shared tab has no visible frame.');
+  canvas.getContext('2d').drawImage(video,0,0);
+  return {canvas,bounds};
+}
+function cropScreen(snapshot,frame){
+  const rect=frame.getBoundingClientRect(),bounds=snapshot.bounds;
+  if(rect.left<Math.max(0,bounds.left)||rect.top<Math.max(0,bounds.top)||rect.right>Math.min(innerWidth,bounds.right)||rect.bottom>Math.min(innerHeight,bounds.bottom))throw new Error('Scroll until the entire preview is visible, then capture again.');
+  const scaleX=snapshot.canvas.width/bounds.width,scaleY=snapshot.canvas.height/bounds.height;
+  const canvas=document.createElement('canvas');canvas.width=Math.round(rect.width*scaleX);canvas.height=Math.round(rect.height*scaleY);
+  canvas.getContext('2d').drawImage(snapshot.canvas,(rect.left-bounds.left)*scaleX,(rect.top-bounds.top)*scaleY,rect.width*scaleX,rect.height*scaleY,0,0,canvas.width,canvas.height);
+  return canvas;
+}
+
+
 const bothButton=document.createElement('button');bothButton.id='both';bothButton.textContent='Both';bothButton.setAttribute('aria-pressed','false');ui.landscape.after(bothButton);ui.both=bothButton;
 const secondShell=ui.deviceShell.cloneNode(true);
 secondShell.id='landscapeShell';secondShell.querySelectorAll('[id]').forEach(element=>element.id+='Landscape');
@@ -157,6 +217,7 @@ function options(){
 ui.mode.onchange=options;
 function setBusy(value){
   busy=value;
+  htmlCaptureMode.disabled=value;
   for(const key of ['file','device','portrait','landscape','both','mode','selector','interval','count','threshold','settle','demo'])ui[key].disabled=value;
   ui.capture.disabled=value || !ready;ui.scan.disabled=value || !ready;ui.clear.disabled=value || !captures.length;ui.downloadAll.disabled=value || !captures.length;
   ui.stop.hidden=!value;ui.scan.hidden=value;ui.progress.hidden=!value;
@@ -302,6 +363,7 @@ function eventOnce(element,name,trigger,timeout=15000){
 async function loadFile(file){
   if(!file || busy)return;
   await guarded(async()=>{
+    stopScreenCapture();
     renderDetectedScenes([],/\.html?$/i.test(file.name)?'Detecting scenes...':'Scene detection is available for HTML files.');
     ready=false;source=null;ui.creative.hidden=true;ui.creativeLandscape.hidden=true;ui.video.hidden=true;landscapeVideo.hidden=true;ui.empty.hidden=false;ui.emptyLandscape.hidden=false;ui.kind.textContent='LOADING';
     ui.video.pause();ui.video.removeAttribute('src');ui.video.load();if(videoURL){URL.revokeObjectURL(videoURL);videoURL=null;}
@@ -346,12 +408,18 @@ async function capture(label){
   if(captures.length+views.length>240)throw new Error('Gallery limit reached (240 captures). Download and clear the gallery before continuing.');
   const resume=source.type==='video' && !ui.video.paused;
   if(resume)ui.video.pause();
-  try{for(const view of views)await captureView(label,view);}finally{if(resume)ui.video.play().catch(()=>{});}
+  try{
+    await prepareScreenCapture();
+    const snapshot=source.type==='html'&&htmlCaptureMode.value==='screen'?await screenSnapshot():null;
+    for(const view of views)await captureView(label,view,snapshot);
+  }finally{if(resume)ui.video.play().catch(()=>{});}
 }
-async function captureView(label,view){
-  const [width,height]=size(view);
+async function captureView(label,view,snapshot){
+  let [width,height]=size(view);
   const frame=orientation==='both' && view==='landscape'?ui.creativeLandscape:ui.creative;
-  const data=source.type==='html'?await rpc('capture',{},frame):videoCanvas(view).toDataURL('image/png');
+  let data;
+  if(snapshot){const canvas=cropScreen(snapshot,frame);width=canvas.width;height=canvas.height;data=canvas.toDataURL('image/png');}
+  else data=source.type==='html'?await rpc('capture',{},frame):videoCanvas(view).toDataURL('image/png');
   const blob=await (await fetch(data)).blob();const url=URL.createObjectURL(blob);
   const index=++captureSerial;const stem=source.name.replace(/\.[^.]+$/,'').replace(/[^a-z0-9_-]/gi,'_').slice(0,70)||'creative';
   const fileName=`${stem}_${ui.device.value}_${view}_${String(index).padStart(3,'0')}.png`;
@@ -394,6 +462,7 @@ async function pause(ms){const until=performance.now()+ms;while(!cancelled && pe
 function sample(){const canvas=document.createElement('canvas');canvas.width=64;canvas.height=36;const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(ui.video,0,0,64,36);return ctx.getImageData(0,0,64,36).data;}
 function difference(a,b){let sum=0;for(let i=0;i<a.length;i+=4)sum+=Math.abs(a[i]-b[i])+Math.abs(a[i+1]-b[i+1])+Math.abs(a[i+2]-b[i+2]);return sum/(a.length/4*3*255);}
 ui.scan.onclick=()=>guarded(async()=>{
+  await prepareScreenCapture();
   const startCount=captures.length;ui.progress.value=0;
   if(source.type==='video'){
     const savedTime=ui.video.currentTime,wasPlaying=!ui.video.paused;ui.video.pause();
