@@ -192,3 +192,45 @@ test('compressor minifiers preserve regex literals after keywords, URLs, and <st
 
 
 
+
+function tapAdvisory(code, extra = '') {
+  const entry = { origHTML: '<html><head></head><body><script>' + code + '</script>' + extra + '</body></html>' };
+  context.runFix(entry);
+  return { entry, check: entry.results.find(r => r.id === 'auto_click') };
+}
+
+test('screenshot global tap listeners produce a non-blocking advisory without changing gestures', () => {
+  const code = 'function handleTap() { mraid.open(); } document.addEventListener("pointerup", handleTap, { signal }); document.addEventListener("touchend", handleTap, { signal, passive: true });';
+  const { entry, check } = tapAdvisory(code);
+  assert.equal(check.status, 'warn');
+  assert.match(check.desc, /Review 2 window\/document-level/);
+  assert.match(check.desc, /pointerup -> handleTap/);
+  assert.match(check.desc, /touchend -> handleTap/);
+  assert.match(check.desc, /does not block export/);
+  assert.equal(entry.blockingViolations.length, 0);
+  assert.ok(entry.fixedHTML.includes('document.addEventListener("pointerup", handleTap, { signal })'));
+  const again = { origHTML: entry.fixedHTML };
+  context.runFix(again);
+  assert.equal(again.results.find(r => r.id === 'auto_click').desc, check.desc);
+});
+
+test('global click callbacks and property handlers are reviewed', () => {
+  const { check } = tapAdvisory('window.addEventListener("click", () => handleMraidOpen()); window.document.ontouchend = handleTap;');
+  assert.equal(check.status, 'warn');
+  assert.match(check.desc, /Review 2/);
+});
+
+test('element, lifecycle, strings, comments, JSON, and cleared handlers do not trigger tap advisory', () => {
+  const { check } = tapAdvisory(`
+    button.addEventListener("click", handleTap);
+    document.addEventListener("DOMContentLoaded", init);
+    window.addEventListener("resize", resize);
+    const example = 'document.addEventListener("touchend", handleTap)';
+    // window.addEventListener("click", handleTap);
+    /* document.onpointerup = handleTap; */
+    document.onclick = null;
+    window.ontouchend = undefined;
+    other.document.addEventListener("click", handleTap);
+  `, '<script type="application/json">{"example":"window.onclick = handleTap"}</script>');
+  assert.equal(check.status, 'pass');
+});

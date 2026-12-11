@@ -1774,10 +1774,6 @@
             html = html.replace(REL_RE, function (m) { cnt++; return cnt === 1 ? m : ''; });
             diff('Bridge: Removed duplicate mraid.js tags', relM.length + ' instances', 'Kept exactly 1');
           }
-          var BODY_RE = /(<body[^>]*>[\s\S]*?)(<script[^>]+src=["']mraid\.js["'][^>]*>\s*<\/[s]cript>)([\s\S]*?<\/body>)/i;
-          if (BODY_RE.test(html)) {
-            html = html.replace(BODY_RE, function (_, pre, tag, post) { return pre + post; });
-            html = html.replace(/(<head[^>]*>)/i, '$1\n  \x3cscript src="mraid.js">\x3c/script>');
           var headMatch = html.match(/<head\b[^>]*>([\s\S]*?)<\/head>/i);
           var inHead = headMatch ? REL_RE.test(headMatch[1]) : false;
           REL_RE.lastIndex = 0;
@@ -1854,7 +1850,6 @@
             var INJ_RE = /<script[^>]+src=["']mraid\.js["'][^>]*>\s*<\/[s]cript>/i;
             var INJ_RE = /<script\b[^>]*\bsrc=["']mraid\.js["'][^>]*>\s*<\/[s]cript>/i;
             if (INJ_RE.test(html)) { html = html.replace(INJ_RE, function (m) { return m + '\n' + GUARD; }); }
-            else { html = html.replace(/(<\/head>)/i, GUARD + '\n$1'); }
             else { html = html.replace(/<\/head>/i, function (m) { return GUARD + '\n' + m; }); }
             diff('Readiness Guards: Injected isMraidUsable + initializeWhenMraidReady', '(missing)', 'Full MRAID readiness block added');
             results.push({ id: 'readiness', title: 'Readiness Guards', desc: 'Injected isMraidUsable() and initializeWhenMraidReady() lifecycle helpers.', status: 'fixed' });
@@ -1936,18 +1931,6 @@
         /* CHECK 4 - window.open() Replacement */
         /* CHECK 4 - window.open() Replacement (Balanced parenthesis-aware, code-only) */
         (function () {
-          var WO_RE = /\bwindow(?:\.open|\[["']open["']\])\s*\(([^)]*)\)/gi;
-          var woMatches = html.match(WO_RE) || [];
-          if (woMatches.length) {
-            var count = 0;
-            html = html.replace(WO_RE, function (match, args) {
-              count++;
-              args = (args || '').trim();
-              if (!args) return 'handleMraidOpen()';
-              var firstArgMatch = args.match(/^\s*(?:(["'`])(?:\\.|(?!\1)[^\\])*\1|[^,]+)/);
-              var firstArg = firstArgMatch ? firstArgMatch[0].trim() : args.split(',')[0].trim();
-              if (firstArg === '""' || firstArg === "''" || firstArg === '"about:blank"' || firstArg === "'about:blank'") {
-                return 'handleMraidOpen()';
           var count = 0;
 
           function replaceWindowOpenInJs(jsCode) {
@@ -1974,8 +1957,6 @@
                   return tokenRanges[r].type === 'code';
                 }
               }
-              return 'handleMraidOpen(' + firstArg + ')';
-            });
               return false;
             }
 
@@ -2081,9 +2062,7 @@
             renamed.push(name + ' \u2192 ' + replacement);
           });
           if (renamed.length) diff('Renamed callbacks reserved for click URLs', renamed.join(', '), 'Distinct creative callback names');
-          html = html.replace(/\bvar\s+mraid\s*=\s*window\.mraid\s*;/g, '');
           // Route existing calls through the same guard, including empty-string calls.
-          html = html.replace(/\b(?:window\.)?mraid\.open\s*\(/g, 'window.openMraidDestination(');
 
           // Route existing mraid.open calls in JS code through window.openMraidDestination (preserving local var mraid declarations so if(mraid) never throws ReferenceError)
           html = transformAllJsInHtml(html, function (code) {
@@ -2182,13 +2161,6 @@
           }
 
           // 3. Rename any remaining identifier occurrences in <script> and inline event handlers
-          function renameReservedTokens(code) {
-            return code.replace(/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\x60(?:\\.|[^\x60\\])*\x60|\/\/[^\n]*|\/\*[\s\S]*?\*\/)|\b(clickTag\d+|clicktag\d+|clickthrough|clickThrough|click_through)\b/gi, function (token, literal, ident) {
-              if (literal) {
-                if (literal.indexOf('//') === 0 || literal.indexOf('/*') === 0) {
-                  return literal
-                    .replace(/\bclickTag(\d+)\b/gi, function (_, n) { fixCount++; return 'creativeExitUrl' + n; })
-                    .replace(/\b(?:clickthrough|clickThrough|click_through)\b/gi, function () { fixCount++; return 'click target'; });
           function cleanReservedInJs(code) {
             var rawMatches = code.match(RESERVED_PATTERN);
             if (rawMatches) {
@@ -2213,7 +2185,6 @@
                 if (reTrailingFallback.test(txt)) {
                   txt = txt.replace(reTrailingFallback, function () { fixCount++; return ''; });
                 }
-                return token;
                 if (reLeadingFallback.test(txt)) {
                   txt = txt.replace(reLeadingFallback, function () { fixCount++; return ''; });
                 }
@@ -2235,25 +2206,10 @@
                   .replace(/\bclickTag(\d+)\b/gi, function (_, n) { fixCount++; return 'creativeExitUrl' + n; })
                   .replace(/\b(?:clickthrough|clickThrough|click_through)\b/gi, function () { fixCount++; return 'click target'; });
               }
-              if (!ident) return token;
-              fixCount++;
-              var lower = ident.toLowerCase();
-              if (/^clicktag\d+$/i.test(lower)) {
-                var num = lower.replace(/^clicktag/, '');
-                return 'creativeExitUrl' + num;
-              }
-              return 'creativeExitUrl';
-            });
             }
             return tokens.map(function (t) { return t.text; }).join('');
           }
 
-          html = html.replace(/(<script\b[^>]*>)([\s\S]*?)(<\/[s]cript>)/gi, function (_, start, code, end) {
-            return start + renameReservedTokens(code) + end;
-          });
-          html = html.replace(/(\bon\w+\s*=\s*)(["'])([\s\S]*?)\2/gi, function (_, attr, quote, code) {
-            return attr + quote + renameReservedTokens(code) + quote;
-          });
           html = transformAllJsInHtml(html, cleanReservedInJs);
 
           if (detected.length || fixCount > 0) {
@@ -2277,8 +2233,6 @@
 
         /* CHECK 7 - Media Viewability */
         (function () {
-          var hasVideo = /<video/i.test(html), hasAudio = /<audio|new\s+Audio/i.test(html),
-            hasIV = /(?:window\.)?(?:mraid|m)\.isViewable\s*\(\s*\)/i.test(html), hasVC = /viewableChange/i.test(html),
           var hasVideo = /<video\b|createElement\s*\(\s*["']video["']\s*\)/i.test(html),
             hasAudio = /<audio\b|new\s+Audio\b/i.test(html),
             hasIV = /(?:window\.)?(?:mraid|m)\.isViewable\s*\(\s*\)/i.test(html),
@@ -2303,15 +2257,11 @@
             '  var p=[];',
             '  function sync(v){',
             '    var all=Array.prototype.slice.call(document.querySelectorAll("video,audio"));',
-            '    if(!v){all.forEach(function(el){if(!el.paused){p.push(el);el.pause();}});}',
-            '    else{p.forEach(function(el){el.play().catch(function(){});});p=[];}',
             '    if(v===false){all.forEach(function(el){if(!el.paused){if(p.indexOf(el)===-1)p.push(el);el.pause();}});}',
             '    else if(v===true){p.forEach(function(el){el.play().catch(function(){});});p=[];}',
             '  }',
-            '  function setup(){',
             '  function bind(){',
             '    var m=window.mraid;if(!m)return;',
-            '    if(typeof mraid.isViewable==="function"){try{sync(mraid.isViewable());}catch(e){}}',
             '    if(typeof mraid.isViewable==="function"){try{var iv=mraid.isViewable();if(iv===false)sync(false);}catch(e){}}',
             '    if(typeof mraid.addEventListener==="function"){try{mraid.addEventListener("viewableChange",sync);}catch(e){}}',
             '  }',
@@ -2326,8 +2276,6 @@
             '\x3c/script>'
           ].join('\n');
 
-          if (/(<\/body>)/i.test(html)) {
-            html = html.replace(/(<\/body>)/i, VB + '\n$1');
           if (/<\/body>/i.test(html)) {
             html = html.replace(/<\/body>/i, function (m) { return VB + '\n' + m; });
           } else {
@@ -2366,21 +2314,6 @@
         /* CHECK 9 - External Navigation & Redirect Elimination (Token-aware, never strips // inside URLs or swallows surrounding components) */
         (function () {
           var fixCount = 0;
-          var LOC_ASSIGN_RE = /\b(?:window\.|top\.|parent\.)?location\.(?:assign|replace)\s*\(\s*([^)]*)\s*\)/gi;
-          if (LOC_ASSIGN_RE.test(html)) {
-            html = html.replace(LOC_ASSIGN_RE, function (m, arg) {
-              fixCount++;
-              arg = (arg || '').trim();
-              return arg ? 'handleMraidOpen(' + arg + ')' : 'handleMraidOpen()';
-            });
-          }
-          var LOC_HREF_RE = /(?:(?:\b(?:window|top|parent)\.location(?:\.href)?)|(?:\blocation\.href))\s*=(?![=>])\s*([^;\n\r\}]+)/gi;
-          if (LOC_HREF_RE.test(html)) {
-            html = html.replace(LOC_HREF_RE, function (m, arg) {
-              var rhs = (arg || '').trim();
-              if (!rhs || rhs.startsWith('"#') || rhs.startsWith("'#") || rhs.startsWith('`#') || rhs.indexOf('location.hash') !== -1) {
-                return m;
-
           function replaceLocationNavigationInJs(jsCode) {
             if (!/\blocation\b/.test(jsCode)) return jsCode;
 
@@ -2396,7 +2329,6 @@
                 if (offset >= tokenRanges[r].start && offset < tokenRanges[r].end) return tokenRanges[r];
               }
               // Strip any trailing inline comments
-              rhs = rhs.replace(/\/\*.*?\*\/|\/\/.*$/g, '').trim();
               return null;
             }
 
@@ -2496,8 +2428,6 @@
                 continue;
               }
               fixCount++;
-              return 'handleMraidOpen(' + rhs + ')';
-            });
               out += jsCode.slice(idx, m.index) + 'handleMraidOpen(' + rhs + ')';
               idx = p2;
               hrefRe.lastIndex = idx;
@@ -2524,6 +2454,41 @@
               status: 'pass'
             });
           }
+        }());
+
+        /* Advisory: page-wide tap listeners need review, not a guessed CTA rewrite. */
+        (function () {
+          var listeners = [];
+          html.replace(/(<script\b[^>]*>)([\s\S]*?)(<\/[s]cript>)/gi, function (full, openTag, code) {
+            if (!isExecutableScriptOpenTag(openTag)) return full;
+            var mask = tokenizeJs(code).map(function (token) {
+              return token.type === 'code' ? token.text : token.text.replace(/[^\r\n]/g, ' ');
+            }).join('');
+            var registration = /\b(?:(?:window\s*\.\s*)?document|window)\s*\.\s*addEventListener\s*\(/g;
+            var match;
+            while ((match = registration.exec(mask))) {
+              if (/[\w$.]/.test(mask.charAt(match.index - 1))) continue;
+              var args = code.slice(registration.lastIndex);
+              var event = args.match(/^\s*(['"])(click|pointerup|touchend|pointerdown|touchstart|mousedown|mouseup)\1\s*,/i);
+              if (!event) continue;
+              var callback = args.slice(event[0].length).match(/^\s*([\w$.]+)/);
+              listeners.push(event[2] + (callback ? ' -> ' + callback[1] : ' -> inline callback'));
+            }
+            var property = /\b(?:(?:window\s*\.\s*)?document|window)\s*\.\s*on(click|pointerup|touchend|pointerdown|touchstart|mousedown|mouseup)\s*=(?!=)/g;
+            while ((match = property.exec(mask))) {
+              if (/[\w$.]/.test(mask.charAt(match.index - 1))) continue;
+              if (/^\s*(?:null|undefined)\b/.test(mask.slice(property.lastIndex))) continue;
+              listeners.push('on' + match[1]);
+            }
+            return full;
+          });
+          results.push({
+            id: 'auto_click', title: 'Auto click-through (advisory)',
+            status: listeners.length ? 'warn' : 'pass',
+            desc: listeners.length
+              ? 'Review ' + listeners.length + ' window/document-level tap listener(s): ' + listeners.join(', ') + '. If these handlers open the destination, any touch anywhere may count as a click. Bind click-through to an explicit CTA or intended end-scene button and require a user activation; do not open from timers, lifecycle events, or synthetic events. Keep gameplay-only listeners and correctly filtered delegation. No automatic rewrite was applied because the intended CTA cannot be inferred safely. This advisory does not block export.'
+              : 'No direct window/document-level tap listener registrations detected. Aliases, computed event names, and runtime-generated handlers still need manual review.'
+          });
         }());
 
         // Restore all embedded Base64 / Base122 payloads intact before final checks and output
